@@ -19,4 +19,16 @@ fn main() {
         println!("cargo:rerun-if-changed={p}");
         println!("cargo:rustc-env={out}={p}");
     }
+    file_info();
+}
+
+// What Windows shows about the DLL (Properties, Details). The version is not set here: it is the
+// package's, from Cargo.toml. No apostrophe in the texts: winresource 0.1.34 writes it as \'.
+fn file_info() {
+    let mut res = winresource::WindowsResource::new();
+    res.set("ProductName", "DriveHUD");
+    res.set("FileDescription", "DriveHUD: speedometer and GPS HUD for GTA VI");
+    res.set("CompanyName", "Evail");
+    res.set_version_info(winresource::VersionInfo::FILETYPE, 2); // VFT_DLL
+    res.compile().expect("the DLL's file info: rc.exe (Windows SDK, part of the C++ workload) failed");
 }

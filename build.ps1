@@ -27,11 +27,11 @@ The DriveHUD version written into the download's name and text.
 .\build.ps1
 
 .EXAMPLE
-.\build.ps1 -Release -Version v3.0.0
+.\build.ps1 -Release -Version v3.0.1
 #>
 param(
     [switch]$Release,
-    [string]$Version = 'v3.0.0'
+    [string]$Version = 'v3.0.1'
 )
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
@@ -134,7 +134,8 @@ it replaces none of their files, works beside other mods, and goes on working af
 INSTALL
 1. Install your port, and check that the game runs.
    DriveHUD is made for the game's build 1.0.2.1 and tested with larp-more-better v0.9.1, Vodka Continued
-   v1.1.4 (its native renderer too), Suspect v3.1.1, clancy-larp v3.1.8 and Victory Bogdy v3.4.1.
+   v1.1.4 (its native renderer too) and v1.1.6 Beta 1 (native renderer), Suspect v3.1.1, clancy-larp v3.1.8
+   and Victory Bogdy v3.4.1.
 2. Unzip this download to a folder, and double-click install.cmd.
    It finds the port (or asks for its folder) and puts drivehud.dll in the mods folder.
    Coming from DriveHUD 1.x? It also puts vodka's own vodka.exe back and deletes evail.bin.

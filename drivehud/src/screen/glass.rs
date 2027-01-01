@@ -19,16 +19,18 @@ use windows::core::s;
 use super::gpu::{Gpu as Host, transition};
 
 const SOURCE: &str = r#"
-#define RS "RootConstants(num32BitConstants=26, b0), SRV(t0), DescriptorTable(SRV(t1)), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
-cbuffer Set : register(b0) {
-    uint left; uint top; uint pitch; uint glass_at;
-    uint wide; uint high; uint linear_light; uint pq;
-    float2 behind_at; float2 behind_size;
-    float3 road; float paper_white;
-    float3 land; float day;
-    float fade; float whole; float scale; float block;
-    float clear; float parked;
-};
+#define RS "CBV(b0), SRV(t0), DescriptorTable(SRV(t1)), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
+cbuffer Set : register(b0) { uint4 rows[7]; };
+// Always 0, and in every row's number, so that the driver cannot know the row when it compiles (`Pass::sets`).
+static const uint none = rows[6].z;
+static const uint left = rows[0 + none].x, top = rows[0 + none].y, pitch = rows[0 + none].z, glass_at = rows[0 + none].w;
+static const uint wide = rows[1 + none].x, high = rows[1 + none].y, linear_light = rows[1 + none].z, pq = rows[1 + none].w;
+static const float2 behind_at = asfloat(rows[2 + none].xy), behind_size = asfloat(rows[2 + none].zw);
+static const float3 road = asfloat(rows[3 + none].xyz), land = asfloat(rows[4 + none].xyz);
+static const float paper_white = asfloat(rows[3 + none].w), day = asfloat(rows[4 + none].w);
+static const float fade = asfloat(rows[5 + none].x), whole = asfloat(rows[5 + none].y);
+static const float scale = asfloat(rows[5 + none].z), block = asfloat(rows[5 + none].w);
+static const float clear = asfloat(rows[6 + none].x), parked = asfloat(rows[6 + none].y);
 ByteAddressBuffer picture : register(t0);
 Texture2D<float4> behind : register(t1);
 SamplerState stretch : register(s0);
@@ -184,6 +186,8 @@ const MARGIN: f32 = 40.0;
 const SHRUNK: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
 /// Views in the ring: two to a drawing; a view lasts until its list has run.
 const VIEWS: u32 = 128;
+/// The room for what the shaders are given with a view (`Set`): a buffer view begins on such a line.
+const SET: usize = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT as usize;
 /// Textures not used any more are kept this long for the lists that still name them.
 const KEPT: Duration = Duration::from_secs(3);
 
@@ -197,6 +201,13 @@ struct Pass {
     gpu: u64,
     step: u32,
     next: AtomicU32,
+    /// `Set`, one to each view in the ring, and where it is mapped. Not root constants: NVIDIA's drivers (566 to
+    /// 621) can give a pixel shader old values for those it reads at a row its code names. With v3.0.0's 26 (24
+    /// up to v2.2.2) the gauge stood half gone in Vodka Continued 1.1.5 and 1.1.6 Beta 1 (621.47, 2026-12-31),
+    /// and once, as the style changed, the card read past the gauge's picture and the game was gone. Vodka's
+    /// authors saw the same with constant views, so the shader's rows are not known to the driver either.
+    sets: ID3D12Resource,
+    sets_at: usize,
     made: Mutex<Vec<(i32, Option<ID3D12PipelineState>)>>,
 }
 // SAFETY: D3D12 objects are free-threaded.
@@ -225,6 +236,7 @@ impl Pass {
                 Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                 NodeMask: 0,
             })?;
+            let (sets, sets_at) = host.upload_buffer(u64::from(VIEWS) * SET as u64).ok_or_else(windows::core::Error::empty)?;
             Ok(Pass {
                 shrink: made(host, &root, &vs, &shrink, SHRUNK, false)?,
                 cpu: views.GetCPUDescriptorHandleForHeapStart().ptr,
@@ -232,6 +244,8 @@ impl Pass {
                 step: host.device.GetDescriptorHandleIncrementSize(kind),
                 views,
                 next: AtomicU32::new(0),
+                sets,
+                sets_at: sets_at as usize,
                 root,
                 vs,
                 ps,
@@ -252,8 +266,8 @@ impl Pass {
         p
     }
 
-    /// A view of `texture` (texels as `format`) for pixel shaders, in the ring.
-    fn view(&self, host: &Host, texture: &ID3D12Resource, format: DXGI_FORMAT) -> D3D12_GPU_DESCRIPTOR_HANDLE {
+    /// A view of `texture` (texels as `format`) for pixel shaders, in the ring, and where `set` is for it.
+    fn view(&self, host: &Host, texture: &ID3D12Resource, format: DXGI_FORMAT, set: &[u32; 27]) -> (D3D12_GPU_DESCRIPTOR_HANDLE, u64) {
         let slot = self.next.fetch_add(1, Ordering::Relaxed) % VIEWS;
         let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
             Format: format,
@@ -266,7 +280,13 @@ impl Pass {
         let cpu = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: self.cpu + (slot * self.step) as usize };
         // SAFETY: a slot of our heap, and a live texture.
         unsafe { host.device.CreateShaderResourceView(texture, Some(&desc), cpu) };
-        D3D12_GPU_DESCRIPTOR_HANDLE { ptr: self.gpu + u64::from(slot * self.step) }
+        let at = slot as usize * SET;
+        // SAFETY: the slot's own room in the mapped buffer; the list that last read it has run.
+        let sets = unsafe {
+            std::ptr::copy_nonoverlapping(set.as_ptr(), (self.sets_at + at) as *mut u32, set.len());
+            self.sets.GetGPUVirtualAddress()
+        };
+        (D3D12_GPU_DESCRIPTOR_HANDLE { ptr: self.gpu + u64::from(slot * self.step) }, sets + at as u64)
     }
 }
 
@@ -437,22 +457,22 @@ pub(super) fn draw(
     let pq = u32::from(format == DXGI_FORMAT_R10G10B10A2_UNORM && super::hdr_active());
     let colour = |i: usize| [0, 1, 2].map(|c: usize| (NIGHT[i][c] + (DAY[i][c] - NIGHT[i][c]) * how.day).to_bits());
     let (road, land) = (colour(0), colour(1));
-    let [pw, ph] = picture.size;
+    let ([left, top], [pw, ph]) = (at, picture.size);
     // The shrunk picture covers whole blocks: a little past the copy's right and lower edge.
     let of = |size: [f32; 2], at: [f32; 2]| {
         [
+            left, top, picture.pitch, picture.pitch * ph, pw.max(1), ph.max(1), linear, pq,
             at[0].to_bits(), at[1].to_bits(), size[0].to_bits(), size[1].to_bits(),
             road[0], road[1], road[2], super::paper_white().to_bits(),
             land[0], land[1], land[2], how.day.to_bits(),
             how.fade.to_bits(), how.all.to_bits(), k.to_bits(), block.to_bits(),
-            how.clear.to_bits(), how.parked.to_bits(),
+            how.clear.to_bits(), how.parked.to_bits(), 0,
         ]
     };
-    let head = [at[0], at[1], picture.pitch, picture.pitch * ph, pw.max(1), ph.max(1), linear, pq];
     let shrinking = of(size.map(|v| v as f32), [0.0; 2]);
     let drawing = of(small_size.map(|v| v as f32 * block), [x0 as f32, y0 as f32]);
-    let view_of_copy = pass.view(host, &behind.copy, format);
-    let view_of_small = pass.view(host, &behind.small, SHRUNK);
+    let (view_of_copy, shrinking) = pass.view(host, &behind.copy, format, &shrinking);
+    let (view_of_small, drawing) = pass.view(host, &behind.small, SHRUNK, &drawing);
     let place = |width: u32, height: u32| D3D12_VIEWPORT {
         TopLeftX: 0.0,
         TopLeftY: 0.0,
@@ -483,13 +503,12 @@ pub(super) fn draw(
         ]);
         list.SetDescriptorHeaps(&[Some(pass.views.clone())]);
         list.SetGraphicsRootSignature(&pass.root);
-        list.SetGraphicsRoot32BitConstants(0, head.len() as u32, head.as_ptr().cast(), 0);
         list.SetGraphicsRootShaderResourceView(1, picture.buffer.GetGPUVirtualAddress());
         list.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY(4));
 
         let target = host.rtv(0, &behind.small, SHRUNK);
         list.SetPipelineState(&pass.shrink);
-        list.SetGraphicsRoot32BitConstants(0, shrinking.len() as u32, shrinking.as_ptr().cast(), head.len() as u32);
+        list.SetGraphicsRootConstantBufferView(0, shrinking);
         list.SetGraphicsRootDescriptorTable(2, view_of_copy);
         list.OMSetRenderTargets(1, Some(&target), false, None);
         list.RSSetViewports(&[place(small_size[0], small_size[1])]);
@@ -499,7 +518,7 @@ pub(super) fn draw(
 
         let target = host.rtv(1, back, format);
         list.SetPipelineState(&pipeline);
-        list.SetGraphicsRoot32BitConstants(0, drawing.len() as u32, drawing.as_ptr().cast(), head.len() as u32);
+        list.SetGraphicsRootConstantBufferView(0, drawing);
         list.SetGraphicsRootDescriptorTable(2, view_of_small);
         list.OMSetRenderTargets(1, Some(&target), false, None);
         list.RSSetViewports(&[place(out[0], out[1])]);

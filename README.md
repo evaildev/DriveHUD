@@ -96,7 +96,7 @@ It is not a mod menu: no spawning and no cheats, only what you see while driving
 | Port | Tried with | Where its mods folder is |
 |---|---|---|
 | larp-more-better | v0.8.1 to v0.9.1 | beside `larp-launcher.exe` |
-| Vodka Continued | v1.1.4, its native renderer too | beside `vodka-continued.exe` |
+| Vodka Continued | v1.1.4 (its native renderer too) and v1.1.6 Beta 1 (native renderer) | beside `vodka-continued.exe` |
 | Suspect | v3.1.1 | in the main folder or in `bin` |
 | clancy-larp | v3.1.8 | in the main folder |
 | Victory Bogdy | v3.4.1, built from its source (its NVIDIA program is not tried) | in the main folder |

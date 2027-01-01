@@ -28,7 +28,7 @@ body:
     id: version
     attributes:
       label: DriveHUD version
-      placeholder: v3.0.0
+      placeholder: v3.0.1
     validations:
       required: true
   - type: dropdown

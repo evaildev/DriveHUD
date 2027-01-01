@@ -951,6 +951,15 @@ unsafe extern "system" fn copy_resource(list: *mut c_void, dst: *mut c_void, src
         }
         return;
     }
+    // A new buffer may lie where one of a swap chain that is gone did, before the first present tells of the new one:
+    // what was known of the old size and colours would make the game's own list invalid. The present draws on it.
+    if native {
+        // SAFETY: a plain query.
+        let desc = unsafe { back.GetDesc() };
+        if desc.Width != u64::from(w) || desc.Height != h || !seen_as(desc.Format, format) {
+            return;
+        }
+    }
     if !native {
         // A buffer like the swap chain's that the port draws its pictures in: Streamline's, or one of
         // its own. One the title copies a picture into for itself is not begun as a presented one is.
@@ -1423,6 +1432,76 @@ mod tests {
         MAKES_FRAMES.store(false, Ordering::Release);
         crate::screen::hide_speed();
         set_backs(&[]);
+        for at in [&OUT_W, &OUT_H] {
+            at.store(0, Ordering::Release);
+        }
+    }
+
+    /// A buffer that lies where one of a swap chain that is gone did is drawn on only if it has the size and the
+    /// colours the last present told of. Of any other the port's own list would be refused (`Port::run`).
+    #[test]
+    fn a_remembered_buffer_that_changed_is_left_alone() {
+        let _one = crate::screen::ONE_GAUGE.lock().unwrap_or_else(PoisonError::into_inner);
+        let port = Port::new();
+        let chain = port.chain().expect("a swap chain");
+        let kept = vec![attach(&chain, chain.as_raw() as usize, 2).expect("what drawing needs")];
+        OUT_FORMAT.store(DXGI_FORMAT_R8G8B8A8_UNORM.0, Ordering::Release);
+        OUT_W.store(OUT[0], Ordering::Release);
+        OUT_H.store(OUT[1], Ordering::Release);
+        let like = |size: [u32; 2], format: DXGI_FORMAT, state: D3D12_RESOURCE_STATES| {
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                Width: u64::from(size[0]),
+                Height: size[1],
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                ..Default::default()
+            };
+            port.made(&desc, D3D12_HEAP_TYPE_DEFAULT, state)
+        };
+        // A picture put into a remembered buffer like that, and whether the gauge was for it.
+        let put = |size: [u32; 2], format: DXGI_FORMAT| {
+            let (from, to) = (like(size, format, D3D12_RESOURCE_STATE_COPY_SOURCE), like(size, format, D3D12_RESOURCE_STATE_PRESENT));
+            BACKS[0].store(to.as_raw() as usize, Ordering::Release);
+            UNDER.store(0, Ordering::Release);
+            // SAFETY: an open list and live textures in the states said.
+            port.run(|list| unsafe {
+                list.ResourceBarrier(&[transition(&to, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST)]);
+                list.CopyResource(&to, &from);
+                list.ResourceBarrier(&[transition(&to, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT)]);
+            });
+            let under = UNDER.load(Ordering::Acquire) == to.as_raw() as usize;
+            (to, under)
+        };
+        let bare = {
+            crate::screen::hide_speed();
+            port.read(&put(OUT, DXGI_FORMAT_R8G8B8A8_UNORM).0)
+        };
+        crate::screen::show_gauge(crate::draw::gauge::Gauge { kind: 2, kmh: 120, top_kmh: 290, gear: Some(4), rpm: Some(4000), redline: 7000, flags: crate::draw::gauge::ENGINE_ON, ..Default::default() });
+        // The first ones have the gauge drawn on its own thread.
+        let from = std::time::Instant::now();
+        loop {
+            let (to, under) = put(OUT, DXGI_FORMAT_R8G8B8A8_UNORM);
+            assert!(under, "the size and the colours that were told");
+            if port.read(&to) != bare {
+                break;
+            }
+            assert!(from.elapsed() < std::time::Duration::from_secs(20), "no gauge");
+        }
+        assert!(put(OUT, DXGI_FORMAT_R8G8B8A8_TYPELESS).1, "the same colours, not said");
+        for size in [[640, 360], [1920, 1080], [OUT[0], 1024], [1024, OUT[1]]] {
+            assert!(!put(size, DXGI_FORMAT_R8G8B8A8_UNORM).1, "another size: {size:?}");
+        }
+        for format in [DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R10G10B10A2_TYPELESS] {
+            assert!(!put(OUT, format).1, "other colours: {format:?}");
+        }
+        crate::screen::hide_speed();
+        drop(kept);
+        set_backs(&[]);
+        UNDER.store(0, Ordering::Release);
         for at in [&OUT_W, &OUT_H] {
             at.store(0, Ordering::Release);
         }

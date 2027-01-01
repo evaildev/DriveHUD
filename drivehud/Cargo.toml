@@ -1,7 +1,7 @@
 [package]
 name = "drivehud"
 description = "Evail's DriveHUD: a speedometer and GPS HUD for GTA VI in vodka, as a mod in vodka's mods folder."
-version = "3.0.0"
+version = "3.0.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
@@ -59,3 +59,5 @@ debug = "line-tables-only"
 
 [build-dependencies]
 cc = "1"
+# The DLL's file info (build.rs). Without its default features the version comes from this package alone.
+winresource = { version = "0.1.34", default-features = false }
